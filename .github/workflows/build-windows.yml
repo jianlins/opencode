@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.16.2-fork.1). Defaults to package.json version + short SHA."
+        description: "Release version (e.g. 2.5.1-fork.1). Defaults to packages/cli version + short SHA."
         required: false
         type: string
       create_release:
@@ -14,69 +14,112 @@ on:
         default: true
 
 jobs:
-  build:
+  version:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Determine version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            echo "version=$INPUT_VERSION" >> "$GITHUB_OUTPUT"
+          else
+            PKG_VERSION=$(node -p "require('./packages/cli/package.json').version")
+            echo "version=${PKG_VERSION}-fork.$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Mirrors upstream release.yml build-cli, limited to the Windows targets. Helpers (rg.exe, opencode-pty.exe)
+  # are embedded unsigned because the fork has no Authenticode signing step.
+  build:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [windows-x64, windows-x64-baseline, windows-arm64]
     steps:
       - uses: actions/checkout@v4
 
       - uses: ./.github/actions/setup-bun
+        with:
+          bun-version: 1.4.4
 
-      - name: Determine version
-        id: version
+      - name: Fetch models catalog
+        # The committed snapshot is bundled instead when models.dev is unreachable.
         run: |
-          if [ -n "${{ inputs.version }}" ]; then
-            echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
-          else
-            PKG_VERSION=$(bun -e "console.log(require('./packages/opencode/package.json').version)")
-            SHORT_SHA=$(git rev-parse --short HEAD)
-            echo "version=${PKG_VERSION}-fork.${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          if bun packages/core/script/update-models-snapshot.ts .cache/models-catalog/api.json; then
+            echo "OPENCODE_MODELS_SNAPSHOT=$GITHUB_WORKSPACE/.cache/models-catalog/api.json" >> "$GITHUB_ENV"
           fi
 
-      - name: Build all targets
-        run: |
-          cd packages/opencode
-          bun run script/build.ts
+      - name: Build
+        working-directory: packages/cli
+        run: bun run build && rm -rf dist/.bun
         env:
-          OPENCODE_VERSION: ${{ steps.version.outputs.version }}
+          OPENCODE_TARGET: ${{ matrix.target }}
+          OPENCODE_VERSION: ${{ needs.version.outputs.version }}
+          BUN_COMPILE_RELEASE: bun-v1.4.4
+          GH_TOKEN: ${{ github.token }}
 
-      - name: Package Windows artifacts
+      - name: Package
         run: |
-          cd packages/opencode/dist
-          for dir in opencode-windows-*/; do
-            name="${dir%/}"
-            tar -czf "${name}.tar.gz" -C "$dir" .
-          done
+          cd packages/cli/dist
+          tar -czf "opencode-${{ matrix.target }}.tar.gz" -C "cli-${{ matrix.target }}/bin" .
 
-      - name: Upload Windows x64
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: opencode-windows-x64
-          path: packages/opencode/dist/opencode-windows-x64/
+          name: opencode-${{ matrix.target }}
+          path: packages/cli/dist/opencode-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
 
-      - name: Upload Windows x64-baseline
-        uses: actions/upload-artifact@v4
+  smoke:
+    needs: [version, build]
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [windows-x64, windows-x64-baseline]
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          name: opencode-windows-x64-baseline
-          path: packages/opencode/dist/opencode-windows-x64-baseline/
+          name: opencode-${{ matrix.target }}
+      - name: Run opencode.exe --version
+        shell: pwsh
+        env:
+          EXPECTED: ${{ needs.version.outputs.version }}
+          OPENCODE_DISABLE_AUTOUPDATE: "1"
+        run: |
+          tar -xzf "opencode-${{ matrix.target }}.tar.gz"
+          $actual = (& .\opencode.exe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "opencode.exe exited with $LASTEXITCODE" }
+          Write-Host "opencode.exe --version: $actual"
+          if ($actual -notmatch [regex]::Escape($env:EXPECTED)) { throw "Expected version $env:EXPECTED, got '$actual'" }
 
-      - name: Upload Windows arm64
-        uses: actions/upload-artifact@v4
+  release:
+    needs: [version, build, smoke]
+    if: inputs.create_release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          name: opencode-windows-arm64
-          path: packages/opencode/dist/opencode-windows-arm64/
-
+          pattern: opencode-windows-*
+          merge-multiple: true
       - name: Create GitHub Release
-        if: inputs.create_release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.version.outputs.version }}
         run: |
-          TAG="v${{ steps.version.outputs.version }}"
           gh release create "$TAG" \
+            --repo "${{ github.repository }}" \
             --title "opencode $TAG (Windows)" \
-            --notes "Windows build from \`${{ github.ref_name }}\` @ $(git rev-parse --short HEAD)" \
+            --notes "Windows build from \`${{ github.ref_name }}\` @ ${GITHUB_SHA::10}" \
             --target "${{ github.sha }}" \
-            packages/opencode/dist/opencode-windows-x64.tar.gz \
-            packages/opencode/dist/opencode-windows-x64-baseline.tar.gz \
-            packages/opencode/dist/opencode-windows-arm64.tar.gz
+            opencode-windows-x64.tar.gz \
+            opencode-windows-x64-baseline.tar.gz \
+            opencode-windows-arm64.tar.gz
