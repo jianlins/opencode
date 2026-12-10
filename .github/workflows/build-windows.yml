@@ -113,12 +113,13 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
           TAG: v${{ needs.version.outputs.version }}
         run: |
           gh release create "$TAG" \
             --repo "${{ github.repository }}" \
             --title "opencode $TAG (Windows)" \
-            --notes "Windows build from \`${{ github.ref_name }}\` @ ${GITHUB_SHA::10}" \
+            --notes "Windows build of OpenCode **${VERSION}** (\`packages/cli\`), from \`${{ github.ref_name }}\` @ ${GITHUB_SHA::10}. \`opencode --version\` reports \`${VERSION}\`." \
             --target "${{ github.sha }}" \
             opencode-windows-x64.tar.gz \
             opencode-windows-x64-baseline.tar.gz \
