@@ -48,7 +48,7 @@ function opened(input: string, items: PickerSuggestion[]) {
   return run([{ type: "search.resolved", attempt: attempt(typed.state), items }], typed.state).state
 }
 
-test("Enter while the next query searches submits the typed path, not the previous query's first result", () => {
+test("Enter while the next query searches opens the typed path, not the previous query's first result", () => {
   const old = opened("/projects/old", [directory("/projects/old-repo")])
   const typed = run([{ type: "input.changed", value: "/projects/new" }], old)
   const entered = run([key("Enter")], typed.state)
@@ -56,8 +56,31 @@ test("Enter while the next query searches submits the typed path, not the previo
   expect(typed.state.status).toBe("loading")
   expect(pickerComboboxView(typed.state).items).toEqual([])
   expect(entered.preventDefault).toBeTrue()
-  expect(entered.effects).toEqual([{ type: "search.cancel" }, { type: "choose.directory", path: "/projects/new" }])
+  expect(entered.effects).toEqual([
+    { type: "search.cancel" },
+    { type: "choose.directory", path: "/projects/new", submit: true },
+  ])
   expect(entered.state).toEqual({ status: "closed", attempt: attempt(typed.state), input: "/projects/new/" })
+})
+
+test("Enter opens a typed path that matches any suggestion, but a stepped-to suggestion only navigates", () => {
+  const typed = "C:\\Shares\\Templates"
+  const state = opened(typed, [directory("C:/Shares/Templates Old"), directory("c:/shares/templates")])
+
+  expect(run([key("Enter")], state).effects).toEqual([{ type: "choose.directory", path: typed, submit: true }])
+  expect(run([key("ArrowDown"), key("Enter")], state).effects).toEqual([
+    { type: "choose.directory", path: "c:/shares/templates" },
+  ])
+})
+
+test("Enter in a file picker never confirms a typed path", () => {
+  const files = { ...context, policy: pickerMode("file", "/projects") }
+  const typed = run([{ type: "input.changed", value: "/projects/src" }], createPickerComboboxState(), files)
+
+  expect(run([key("Enter")], typed.state, files).effects.at(-1)).toEqual({
+    type: "choose.directory",
+    path: "/projects/src",
+  })
 })
 
 test("Tab while the next query searches completes nothing", () => {
@@ -94,10 +117,11 @@ test.each([
   const entered = run([key("Enter")], state)
 
   expect(pickerComboboxView(state).active).toBe(active)
-  expect(entered.effects.at(-1)).toEqual({
-    type: "choose.directory",
-    path: active === 0 ? "/home/luke/opencode" : input,
-  })
+  expect(entered.effects.at(-1)).toEqual(
+    active === 0
+      ? { type: "choose.directory", path: "/home/luke/opencode" }
+      : { type: "choose.directory", path: input, submit: true },
+  )
   expect(pickerComboboxView(run([key("ArrowDown")], state).state).active).toBe(active === 0 ? 1 : 0)
 })
 

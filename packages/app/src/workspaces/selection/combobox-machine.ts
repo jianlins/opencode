@@ -3,6 +3,7 @@ import {
   displayInputDirectory,
   displayPickerPath,
   nextSuggestionIndex,
+  pickerRelativePath,
   resolvePickerTarget,
   type PickerPolicy,
 } from "./domain"
@@ -237,7 +238,35 @@ function key(
 
   if (event.key !== "Enter" || event.composing) return unchanged(state)
 
-  return handled(commit(state, context, false))
+  return handled(enter(state, context))
+}
+
+// Enter on a typed folder path opens it as soon as the tree confirms it lists, without waiting for suggestions, which
+// can take long on large network shares. A suggestion the user stepped to, or a partial query's first match, only
+// navigates.
+function enter(state: LiveCombobox, context: PickerComboboxContext) {
+  const value = state.input ? resolve(state.input, context) : undefined
+
+  if (context.policy.action !== "directory" || !value || !typedPathWins(state, value, context)) {
+    return commit(state, context, false)
+  }
+
+  return result(close(state, displayInputDirectory(value, context.home)), [
+    ...cancel(state),
+    chosenDirectory(state.input, true),
+  ])
+}
+
+function typedPathWins(state: LiveCombobox, value: string, context: PickerComboboxContext) {
+  if (state.status !== "open" || effectiveActiveIndex(state) < 0) return true
+
+  if (state.active !== null) return false
+
+  return state.items.some((item) => {
+    const absolute = item.type === "directory" ? resolve(item.absolute, context) : undefined
+
+    return absolute !== undefined && pickerRelativePath(value, absolute) === ""
+  })
 }
 
 // Enter and a confirm with a draft both choose the highlighted suggestion, or else the typed path.
