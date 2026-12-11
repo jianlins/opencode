@@ -219,7 +219,8 @@ const layer = Layer.effect(
       if (!gitDir || !commonDir) return undefined
 
       return new Repository({
-        worktree: AbsolutePath.make(topLevel ? resolvePath(cwd, topLevel) : cwd),
+        // On Windows, git reports a mapped network drive (Z:\) as its UNC target; keep the drive letter the user opened.
+        worktree: AbsolutePath.make(topLevel && !(isUnc(topLevel) && !isUnc(cwd)) ? resolvePath(cwd, topLevel) : cwd),
         gitDirectory: AbsolutePath.make(resolvePath(cwd, gitDir)),
         commonDirectory: AbsolutePath.make(resolvePath(cwd, commonDir)),
       })
@@ -1583,6 +1584,10 @@ function pathGroups(paths: readonly RelativePath[]) {
 
 function uniqueSuffix() {
   return `${process.pid}-${Math.random().toString(36).slice(2)}`
+}
+
+function isUnc(value: string) {
+  return /^[\\/]{2}[^\\/]/.test(value)
 }
 
 function resolvePath(cwd: string, value: string) {
