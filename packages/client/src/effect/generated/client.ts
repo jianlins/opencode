@@ -136,6 +136,8 @@ import type {
   ProviderListOutput,
   ProviderGetInput,
   ProviderGetOutput,
+  ExperimentalProviderRefreshInput,
+  ExperimentalProviderRefreshOutput,
   IntegrationListInput,
   IntegrationListOutput,
   IntegrationGetInput,
@@ -1138,6 +1140,19 @@ const EndpointProviderGet = (raw: RawClient["server.provider"]) => (input: Provi
 const adaptGroupProvider = (raw: RawClient["server.provider"]) => ({
   list: EndpointProviderList(raw),
   get: EndpointProviderGet(raw),
+})
+
+const EndpointExperimentalProviderRefresh =
+  (raw: RawClient["server.provider"]) => (input: ExperimentalProviderRefreshInput) =>
+    preserveEffect<ExperimentalProviderRefreshOutput>()(
+      raw["provider.refresh"]({
+        params: { providerID: input["providerID"] },
+        query: { location: input["location"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const adaptGroupExperimentalProvider = (raw: RawClient["server.provider"]) => ({
+  refresh: EndpointExperimentalProviderRefresh(raw),
 })
 
 const EndpointIntegrationList = (raw: RawClient["server.integration"]) => (input?: IntegrationListInput) =>
@@ -2469,6 +2484,7 @@ const adaptClient = (raw: RawClient) => {
       session: adaptGroupExperimentalSession(raw["server.session"]),
       generate: adaptGroupExperimentalGenerate(raw["server.generate"]),
       voice: adaptGroupExperimentalVoice(raw["server.voice"]),
+      provider: adaptGroupExperimentalProvider(raw["server.provider"]),
       integration: adaptGroupExperimentalIntegration(raw["server.integration"]),
       mcp: adaptGroupExperimentalMcp(raw["server.mcp"]),
       file: adaptGroupExperimentalFile(raw["server.fs"]),

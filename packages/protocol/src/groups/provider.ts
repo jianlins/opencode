@@ -1,7 +1,7 @@
 import { Provider } from "@opencode/schema/provider"
 import { Location } from "@opencode/schema/location"
 import { Schema } from "effect"
-import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
+import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import { ProviderNotFoundError, ServiceUnavailableError } from "../errors.js"
 import { LocationQuery, locationQueryOpenApi } from "./location.js"
 
@@ -34,6 +34,23 @@ export const ProviderGroup = HttpApiGroup.make("server.provider")
           identifier: "provider.get",
           summary: "Get provider",
           description: "Retrieve a single AI provider so clients can inspect its availability and endpoint settings.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.post("provider.refresh", "/api/experimental/provider/:providerID/refresh", {
+      params: { providerID: Provider.ID },
+      query: LocationQuery,
+      success: HttpApiSchema.NoContent,
+      error: [ProviderNotFoundError, ServiceUnavailableError],
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.provider.refresh",
+          summary: "Refresh provider models",
+          description:
+            "Fetch the model list of a provider that has `discover` configured now, ignoring its cache. Responds once the fetch finished; a failed fetch keeps the previous list. Experimental: may change without compatibility guarantees.",
         }),
       ),
   )

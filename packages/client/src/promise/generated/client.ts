@@ -130,6 +130,8 @@ import type {
   ProviderListOutput,
   ProviderGetInput,
   ProviderGetOutput,
+  ExperimentalProviderRefreshInput,
+  ExperimentalProviderRefreshOutput,
   IntegrationListInput,
   IntegrationListOutput,
   IntegrationGetInput,
@@ -1379,6 +1381,20 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+      },
+      provider: {
+        refresh: (input: ExperimentalProviderRefreshInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalProviderRefreshOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/provider/${encodeURIComponent(input.providerID)}/refresh`,
+              query: { location: input["location"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: true,
+            },
+            requestOptions,
+          ),
       },
       integration: {
         wellknown: {

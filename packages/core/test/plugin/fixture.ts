@@ -34,6 +34,7 @@ import { Npm } from "@opencode/util/npm"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Provider } from "@opencode/core/provider"
+import { ProviderDiscovery } from "@opencode/core/provider-discovery"
 import { PushList } from "@opencode/core/push/list"
 import { PushSender } from "@opencode/core/push/sender"
 import { Session } from "@opencode/core/session"
@@ -137,6 +138,7 @@ export const makePluginTestLayer = (
       Automation.node,
       BlobStore.node,
       Provider.node,
+      ProviderDiscovery.node,
       Model.node,
       ModelsDev.node,
       Command.node,

@@ -1,4 +1,5 @@
 import { Provider } from "@opencode/core/provider"
+import { ProviderDiscovery } from "@opencode/core/provider-discovery"
 import { ProviderNotFoundError } from "@opencode/protocol/errors"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
@@ -26,6 +27,22 @@ export const ProviderHandler = HttpApiBuilder.group(Api, "server.provider", (han
               message: `Provider not found: ${ctx.params.providerID}`,
             })
           return yield* response(Effect.succeed(provider))
+        }),
+      )
+      .handle(
+        "provider.refresh",
+        Effect.fnUntraced(function* (ctx) {
+          const discovery = yield* ProviderDiscovery.Service
+          yield* discovery.refresh(ctx.params.providerID).pipe(
+            Effect.catchTag("ProviderDiscovery.NotFoundError", () =>
+              Effect.fail(
+                new ProviderNotFoundError({
+                  providerID: ctx.params.providerID,
+                  message: `Provider has no model discovery configured: ${ctx.params.providerID}`,
+                }),
+              ),
+            ),
+          )
         }),
       )
   }),

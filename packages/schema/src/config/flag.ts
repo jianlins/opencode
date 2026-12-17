@@ -35,6 +35,8 @@ export const registry = {
     "Build an SQLite full-text index of session titles and message text in the background, and enable the opencode.session.search and opencode.session.read tools. The index covers every session in the database and starts while any loaded location enables it; SQLite keeps it current from then on, also after this is turned off.",
   litellm:
     "Offer LiteLLM in /connect, by signing in through the proxy or with a key, and load the models it allows with their limits, tool and image support.",
+  provider_discovery:
+    "Fill a provider's models from its OpenAI-compatible GET /models endpoint when its config sets `discover`, with context sizes and image or video input detected from the response.",
   go_notices:
     "Show OpenCode Go refusals and usage limits as notices with the next step OpenCode Console offers, such as renewing Go, paying for next month, updating the payment method, resuming Go, turning on Use balance, adding balance or upgrading to Go Plus.",
   browser_stream_tunnel:

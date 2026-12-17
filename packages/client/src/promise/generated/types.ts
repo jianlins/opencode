@@ -506,6 +506,8 @@ export type ConfigCompactionPercent = string
 
 export type ConfigWorktree = { directory: string }
 
+export type ConfigProviderDiscover = boolean | { ttl?: number; include?: Array<string>; exclude?: Array<string> }
+
 export type ConfigModelReasoning =
   | { supported: false }
   | { supported: true; toggle?: boolean; effort?: Array<string>; budget?: { min?: number; max?: number } }
@@ -3001,6 +3003,7 @@ export type ConfigEntry =
             headers?: { [x: string]: string }
             body?: { [x: string]: JsonValue }
             identity?: string
+            discover?: ConfigProviderDiscover
             models?: {
               [x: string]: {
                 modelID?: string
@@ -3074,6 +3077,7 @@ export type ConfigEntry =
           compaction_jobs?: boolean
           sqlite_fts?: boolean
           litellm?: boolean
+          provider_discovery?: boolean
           go_notices?: boolean
           browser_stream_tunnel?: boolean
           identities?: boolean
@@ -4682,6 +4686,13 @@ export type ProviderGetInput = {
 }
 
 export type ProviderGetOutput = { location: LocationPublicRef; data: ProviderInfo }
+
+export type ExperimentalProviderRefreshInput = {
+  readonly providerID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalProviderRefreshOutput = void
 
 export type IntegrationListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

@@ -1653,6 +1653,19 @@ export interface ProviderApi<E = never> {
   readonly get: ProviderGetOperation<E>
 }
 
+export type ExperimentalProviderRefreshInput = {
+  readonly providerID: Provider.ID
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalProviderRefreshOutput = void
+export type ExperimentalProviderRefreshOperation<E = never> = (
+  input: ExperimentalProviderRefreshInput,
+) => Effect.Effect<ExperimentalProviderRefreshOutput, E>
+
+export interface ExperimentalProviderApi<E = never> {
+  readonly refresh: ExperimentalProviderRefreshOperation<E>
+}
+
 export type IntegrationListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type IntegrationListOutput = {
   readonly location: Location.PublicRef
@@ -3549,6 +3562,7 @@ export interface AppApi<E = never> {
     readonly session: ExperimentalSessionApi<E>
     readonly generate: ExperimentalGenerateApi<E>
     readonly voice: ExperimentalVoiceApi<E>
+    readonly provider: ExperimentalProviderApi<E>
     readonly integration: ExperimentalIntegrationApi<E>
     readonly mcp: ExperimentalMcpApi<E>
     readonly file: ExperimentalFileApi<E>

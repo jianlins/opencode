@@ -110,6 +110,26 @@ class ModelConfig extends Schema.Class<ModelConfig>("Config.Model")({
   limit: Limit.pipe(optional),
 }) {}
 
+export const Discover = Schema.Union([
+  Schema.Boolean,
+  Schema.Struct({
+    ttl: Schema.Int.check(Schema.isGreaterThan(0))
+      .annotate({ description: "Seconds a discovered model list stays fresh. Defaults to 3600." })
+      .pipe(optional),
+    include: Schema.String.pipe(Schema.Array, optional).annotate({
+      description: "Glob patterns on model IDs; when set, only matching models are kept.",
+    }),
+    exclude: Schema.String.pipe(Schema.Array, optional).annotate({
+      description: "Glob patterns on model IDs to drop.",
+    }),
+  }),
+]).annotate({
+  identifier: "Config.Provider.Discover",
+  description:
+    "Fill the provider's models from its OpenAI-compatible `GET {baseURL}/models` endpoint. Configured models overlay discovered ones. Requires the provider_discovery flag.",
+})
+export type Discover = typeof Discover.Type
+
 export class Info extends Schema.Class<Info>("Config.Provider")({
   canonical: Provider.ID.pipe(optional),
   name: Schema.String.pipe(optional),
@@ -122,5 +142,6 @@ export class Info extends Schema.Class<Info>("Config.Provider")({
     description:
       "ID of an entry in `identities` whose token is sent as `Authorization: Bearer <token>`. Requires the identities flag.",
   }),
+  discover: Discover.pipe(optional),
   models: Schema.Record(Schema.String, ModelConfig).pipe(optional),
 }) {}
