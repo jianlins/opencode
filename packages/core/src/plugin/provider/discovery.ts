@@ -127,7 +127,8 @@ export const DiscoveryPlugin = define({
     const config = yield* Config.Service;
     const cache = yield* SharedCache.Service;
     const discovery = yield* ProviderDiscovery.Service;
-    const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
+    const client = yield* HttpClient.HttpClient
+    const http = HttpClient.filterStatusOk(client);
     const state = {
       models: new Map<string, readonly Discovered[]>(),
       inputs: "",
