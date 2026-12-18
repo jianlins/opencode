@@ -5737,6 +5737,17 @@ export type ConfigShellsOutput = Array<ConfigShellOption>
 export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
   readonly agents?: { readonly [x: string]: { readonly model?: string | null } } | undefined
+  readonly providers?:
+    | {
+        readonly [x: string]: {
+          readonly name: string
+          readonly baseURL: string
+          readonly apiKey?: string
+          readonly models?: ReadonlyArray<string>
+          readonly discover?: boolean
+        } | null
+      }
+    | undefined
   readonly experimental?: { readonly mcp_apps?: boolean | null; readonly env_secrets?: boolean | null } | undefined
 }
 

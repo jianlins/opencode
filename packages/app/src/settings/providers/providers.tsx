@@ -19,6 +19,7 @@ import { SettingsList } from "@/settings/list"
 import { activeProviderAccount, identityAccount, providerAccounts, type ProviderAccount } from "./accounts"
 import { AccountNameInput } from "./account-name"
 import { SettingsGoUsage } from "./go-usage"
+import { DialogCustomProvider } from "./custom-provider"
 import { useProviderAccountActions } from "./account-actions"
 import {
   availableProviders,
@@ -603,6 +604,17 @@ export const SettingsProviders: Component<{
 
           <button type="button" class="settings-providers-view-all" onClick={() => connect()}>
             {language.t("dialog.provider.viewAll")}
+          </button>
+          <button
+            type="button"
+            class="settings-providers-view-all"
+            onClick={() =>
+              void dialog.show(() => (
+                <DialogCustomProvider existingIDs={() => new Set(providers.all().keys())} />
+              ))
+            }
+          >
+            {language.t("dialog.provider.custom.add")}
           </button>
         </div>
       </div>

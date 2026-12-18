@@ -649,8 +649,28 @@ function applyPatch(text: string, patch: Patch) {
     patch.experimental?.mcp_apps === undefined
       ? withAgents
       : editConfigJson(withAgents, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
-  if (patch.experimental?.env_secrets === undefined) return withMcpApps
-  return editConfigJson(withMcpApps, ["experimental", "env_secrets"], patch.experimental.env_secrets ?? undefined)
+  const withEnvSecrets =
+    patch.experimental?.env_secrets === undefined
+      ? withMcpApps
+      : editConfigJson(withMcpApps, ["experimental", "env_secrets"], patch.experimental.env_secrets ?? undefined)
+  if (!patch.providers) return withEnvSecrets
+  return Object.entries(patch.providers).reduce(
+    (current, [id, provider]) =>
+      provider === null
+        ? pruneEmptyObjectPath(editConfigJson(current, ["providers", id], undefined), ["providers", id])
+        : editConfigJson(current, ["providers", id], customProvider(provider)),
+    withEnvSecrets,
+  )
+}
+
+function customProvider(provider: NonNullable<NonNullable<Patch["providers"]>[string]>) {
+  return {
+    name: provider.name,
+    package: "@opencode/ai/providers/openai-compatible",
+    settings: { baseURL: provider.baseURL, ...(provider.apiKey ? { apiKey: provider.apiKey } : {}) },
+    ...(provider.discover ? { discover: true } : {}),
+    models: Object.fromEntries((provider.models ?? []).map((model) => [model, {}])),
+  }
 }
 
 function applyAgentModelPatch(text: string, id: string, model: string | null) {

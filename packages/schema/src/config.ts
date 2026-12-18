@@ -129,9 +129,20 @@ const AgentPatch = Schema.Struct({
   model: Schema.NullOr(ConfigModel.Short).pipe(optional),
 })
 
+const CustomProviderPatch = Schema.Struct({
+  name: Schema.NonEmptyString,
+  baseURL: Schema.NonEmptyString,
+  apiKey: Schema.String.pipe(optional),
+  models: Schema.NonEmptyString.pipe(Schema.Array, optional),
+  discover: Schema.Boolean.pipe(optional),
+}).annotate({
+  description: "An OpenAI-compatible server written to `providers.<id>`. Replaces any previous definition of that ID.",
+})
+
 export const Patch = Schema.Struct({
   shell: Schema.NullOr(Schema.String).pipe(optional),
   agents: Schema.Record(Schema.NonEmptyString, AgentPatch).pipe(optional),
+  providers: Schema.Record(Schema.NonEmptyString, Schema.NullOr(CustomProviderPatch)).pipe(optional),
   experimental: Schema.Struct({
     mcp_apps: Schema.NullOr(Schema.Boolean).pipe(optional),
     env_secrets: Schema.NullOr(Schema.Boolean).pipe(optional),
