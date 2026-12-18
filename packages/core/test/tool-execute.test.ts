@@ -3,15 +3,19 @@ import fs from "fs/promises"
 import path from "path"
 import { CodeModeDiffs } from "@opencode/core/codemode/diffs"
 import { CodeModeApi } from "@opencode/core/codemode/api"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
-import { ai, LanguageModel } from "@opencode/ai/effect"
+import { ai } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
 import { compileRequest } from "@opencode/ai/testing"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Permission } from "@opencode/core/permission"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Tool } from "@opencode/core/tool"
+import { ToolOutput } from "@opencode/core/tool-output"
 import { definition, execute } from "@opencode/core/tool/runtime"
+import { Global } from "@opencode/util/global"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -20,10 +24,11 @@ import { Cause, Context, Deferred, Effect, Fiber, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { codeModeServices } from "./fixture/codemode"
 import { location } from "./fixture/location"
-import { tmpdir } from "./fixture/tmpdir"
+import { tmpdir, withTempDir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionService } from "./lib/permission"
 import { noToolCalls } from "./lib/tool"
+import { languageModel } from "../../ai/test/lib/model"
 
 const context = {
   sessionID: Session.ID.make("ses_execute"),
@@ -41,6 +46,7 @@ const createCodeMode = (
   permission = allowAll,
   services?: Context.Context<CodeModeTool.Services>,
   api?: Context.Context<CodeModeTool.Api>,
+  toolOutput?: ToolOutput.Interface,
 ) =>
   CodeModeTool.create({
     inventory: { tools },
@@ -49,6 +55,7 @@ const createCodeMode = (
     permission,
     services,
     api,
+    toolOutput,
   })
 
 test("execute takes raw code as freeform text, and Code Mode calls freeform tools with a string", async () => {
@@ -79,7 +86,14 @@ test("execute takes raw code as freeform text, and Code Mode calls freeform tool
   const failed = await Effect.runPromise(
     codeMode.execute({ code: 'await tools.send("first"); await tools.echo({ text: "" })' }, context),
   )
-  expect(failed.output.output).toContain('Failed call: echo({"text":""})\nOther calls completed: 1.')
+  expect(failed.output.output).toEndWith(
+    'Failed call: echo({"text":""})\n\nTool calls that already ran; a failed script doesn\'t undo them:\n- send({"text":"first"})',
+  )
+
+  const thrown = await Effect.runPromise(codeMode.execute({ code: 'await tools.send("first"); null.x' }, context))
+  expect(thrown.output.output).toEndWith(
+    'Tool calls that already ran; a failed script doesn\'t undo them:\n- send({"text":"first"})',
+  )
 })
 
 test("execute rows cap long input strings, and cut them to a preview once a script's rows hold 1M chars", async () => {
@@ -111,7 +125,8 @@ test("execute rows cap long input strings, and cut them to a preview once a scri
 
 test("with full_codemode, raw-text models set execute's timeout and background on a first line", async () => {
   const base = openai({ apiKey: "test" }).model("gpt-5.4")
-  const model = LanguageModel.update(base, {
+  const model = languageModel({
+    ...base,
     capabilities: { ...base.capabilities, tools: { ...base.capabilities?.tools, freeform: ["text", "lark", "regex"] } },
   })
   const codeMode = createCodeMode(new Map(), allowAll, codeModeServices(process.cwd()))
@@ -164,6 +179,22 @@ test("with full_codemode, execute names Bun's file APIs instead of ruling out fi
   expect(longest).toContain("Persistent REPL")
   expect(longest.length).toBeLessThanOrEqual(2048)
 })
+
+it.effect("binds sessionID alongside input blocks and on subsequent REPL calls", () =>
+  Effect.gen(function* () {
+    const repl = yield* CodeModeRepl.make
+    const tool = CodeModeTool.create({
+      inventory: { tools: new Map() },
+      mode: { full: true, agents: false, repl: true },
+      executeTool: () => Effect.die("The program calls no tools."),
+      permission: allowAll,
+      repl,
+    })
+    const code = "// @input: note <<'END'\nhello\nEND\nconst note = inputs.note; sessionID"
+    expect((yield* tool.execute({ code }, context)).output.output).toBe(context.sessionID)
+    expect((yield* tool.execute({ code: "note + sessionID" }, context)).output.output).toBe(`hello${context.sessionID}`)
+  }).pipe(Effect.scoped),
+)
 
 test("canonical execution distinguishes declared, model-only, and raw schema outputs", async () => {
   const declared: Info = {
@@ -254,7 +285,10 @@ test("permission settlements keep their reason through tool error wrappers", asy
     new Permission.CorrectedError({ feedback: "Use the docs site instead" }),
   ]
   for (const settlement of settlements) {
-    for (const failure of [settlement, new Tool.Error({ message: "Unable to load skill private", error: settlement })]) {
+    for (const failure of [
+      settlement,
+      new Tool.Error({ message: "Unable to load skill private", error: settlement }),
+    ]) {
       const tool: Info = {
         name: "settled",
         description: "Fails with a permission settlement",
@@ -373,6 +407,39 @@ describe("Bun", () => {
       false,
       ["ENOENT", "open", "missing.txt"],
     ])
+  })
+
+  test("BunFile.arrayBuffer copies only the visible bytes and both write APIs accept it", async () => {
+    await using tmp = await tmpdir()
+    await Bun.write(path.join(tmp.path, "data.bin"), new Uint8Array([1, 0, 255, 2]))
+    // Model a driver returning a view into larger storage, even for an empty range.
+    const services = codeModeServices(tmp.path, undefined, undefined, (files) => ({
+      read: (file, range) =>
+        files.read(file).pipe(
+          Effect.map((result) => ({
+            ...result,
+            bytes: range ? result.bytes.subarray(range.offset, range.offset + range.length) : result.bytes,
+          })),
+        ),
+    }))
+    expect(
+      await run(
+        tmp.path,
+        `const file = Bun.file("data.bin")
+         const full = await file.arrayBuffer()
+         const part = await file.slice(1, 3).arrayBuffer()
+         const empty = await file.slice(1, 1).arrayBuffer()
+         const writer = Bun.file("part.bin").writer()
+         const count = writer.write(part)
+         await writer.end()
+         return [full instanceof ArrayBuffer, [...new Uint8Array(full)], part instanceof ArrayBuffer,
+           part.byteLength, new DataView(part).getUint16(0), empty instanceof ArrayBuffer, empty.byteLength,
+           count, await Bun.write("copy.bin", part), [...await Bun.file("part.bin").bytes()],
+           [...await Bun.file("copy.bin").bytes()]]`,
+        allowAll,
+        services,
+      ),
+    ).toEqual([true, [1, 0, 255, 2], true, 2, 255, true, 0, 2, 2, [0, 255], [0, 255]])
   })
 
   test("Bun.write writes text, bytes and copies, and a writer replaces then appends", async () => {
@@ -633,6 +700,129 @@ describe("execute output", () => {
   })
 })
 
+describe("execute output truncation", () => {
+  // As a session step sends it: the execute result, then the generic head-tail cut.
+  const run = (
+    code: string,
+    body: (text: string, metadata: Tool.Metadata | undefined) => Effect.Effect<void>,
+    options?: { full?: boolean },
+  ) =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const output = yield* ToolOutput.Service
+        const tool = createCodeMode(
+          new Map(),
+          allowAll,
+          options?.full ? codeModeServices(tmp.path) : undefined,
+          undefined,
+          output,
+        )
+        const result = yield* output.truncate(yield* tool.execute({ code }, context))
+        const text = result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+        yield* body(text, result.metadata)
+      }).pipe(
+        Effect.provide(
+          AppNodeBuilder.build(ToolOutput.node, [Global.node.replace(Global.layerWith({ data: tmp.path }))]),
+        ),
+      ),
+    )
+
+  it.live("a huge string keeps its start and end, and the keys after it, even without full_codemode", () =>
+    run(
+      `return { output: "start\\n" + "x".repeat(200 * 1024) + "\\nend of output", exitCode: 3 }`,
+      (text, metadata) =>
+        Effect.gen(function* () {
+          const value = JSON.parse(text.slice(0, text.indexOf("\n[full output saved to ")))
+          expect(value.exitCode).toBe(3)
+          expect(value.output.startsWith("start\n")).toBe(true)
+          expect(value.output.endsWith("x\nend of output")).toBe(true)
+          expect(value.output).toMatch(/\[… \d+ KB cut …\]/)
+          const outputPath = metadata?.outputPath
+          if (typeof outputPath !== "string") throw new Error("expected a saved output path")
+          expect(metadata?.truncated).toBe(true)
+          expect(text.endsWith(`\n[full output saved to ${outputPath}]`)).toBe(true)
+          const full = JSON.parse(yield* Effect.promise(() => Bun.file(outputPath).text()))
+          expect(full).toEqual({ output: "start\n" + "x".repeat(200 * 1024) + "\nend of output", exitCode: 3 })
+        }),
+    ),
+  )
+
+  it.live("a result still over the limits once its strings are cut has one marker and the full output saved", () =>
+    run(
+      `for (let i = 1; i <= 5000; i++) console.log("log " + i)\nreturn "y".repeat(200 * 1024)`,
+      (text, metadata) =>
+        Effect.gen(function* () {
+          const outputPath = metadata?.outputPath
+          if (typeof outputPath !== "string") throw new Error("expected a saved output path")
+          expect(text.match(/full output saved to/g)).toHaveLength(1)
+          expect(text).toMatch(new RegExp(`\\[(?:part of )?lines? .+ cut \\(.+\\); full output saved to ${outputPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\]`))
+          expect(text.endsWith("\nlog 5000")).toBe(true)
+          const full = yield* Effect.promise(() => Bun.file(outputPath).text())
+          expect(full.startsWith("y".repeat(200 * 1024) + "\n\nLogs:\nlog 1\n")).toBe(true)
+        }),
+      { full: true },
+    ),
+  )
+
+  it.live("huge logs after a small result keep their start and end", () =>
+    run(`for (let i = 1; i <= 5000; i++) console.log("log " + i)\nreturn { ok: true }`, (text, metadata) =>
+      Effect.gen(function* () {
+        expect(text.startsWith('{"ok":true}\n\nLogs:\nlog 1\nlog 2\n')).toBe(true)
+        expect(text).toMatch(/\n\n\[lines \d+-\d+ of \d+ cut \(.+\); full output saved to .+\]\n\n/)
+        expect(text.endsWith("\nlog 4999\nlog 5000")).toBe(true)
+        expect(metadata?.truncated).toBe(true)
+      }),
+    ),
+  )
+
+  it.live("a throw shows its error first and the logs before it", () =>
+    run(`for (let i = 1; i <= 5000; i++) console.log("log " + i)\nthrow new Error("boom")`, (text) =>
+      Effect.sync(() => {
+        expect(text).toMatch(/^.*boom.*\n/)
+        expect(text).toContain("\n\nLogs:\nlog 1\n")
+        expect(text.endsWith("\nlog 5000")).toBe(true)
+      }),
+    ),
+  )
+
+  it.live("a bare oversized string return is cut directly at the full limits with exact totals", () =>
+    run(
+      `return Array.from({ length: 3000 }, (_, i) => "line " + (i + 1)).join("\\n")`,
+      (text, metadata) =>
+        Effect.gen(function* () {
+          const outputPath = metadata?.outputPath
+          if (typeof outputPath !== "string") throw new Error("expected a saved output path")
+          expect(text).not.toContain("cut …]")
+          expect(text).toContain(`line 1000\n\n[lines 1001-2000 of 3000 cut (`)
+          expect(text).toContain(`; full output saved to ${outputPath}]\n\nline 2001\n`)
+          expect(text.endsWith("\nline 3000")).toBe(true)
+        }),
+    ),
+  )
+
+  it.live("a bare single-line string over 50 KiB keeps the full 50 KiB budget instead of shrinking to 16 KiB", () =>
+    run(`return "a".repeat(30 * 1024) + "b".repeat(30 * 1024)`, (text, metadata) =>
+      Effect.sync(() => {
+        const outputPath = metadata?.outputPath
+        if (typeof outputPath !== "string") throw new Error("expected a saved output path")
+        expect(text).not.toContain("cut …]")
+        expect(text).toBe(
+          `${"a".repeat(25 * 1024)}\n\n[part of line 1 of 1 cut (10 KB); full output saved to ${outputPath}]\n\n${"b".repeat(25 * 1024)}`,
+        )
+      }),
+    ),
+  )
+
+  it.live("a result within the limits is sent as it is", () =>
+    run(`console.log("hi"); return { output: "x".repeat(20 * 1024), exitCode: 0 }`, (text, metadata) =>
+      Effect.sync(() => {
+        expect(text).toBe(JSON.stringify({ output: "x".repeat(20 * 1024), exitCode: 0 }) + "\n\nLogs:\nhi")
+        expect(metadata).not.toHaveProperty("outputPath")
+      }),
+    ),
+  )
+})
+
 describe("streaming fetch", () => {
   const run = (url: URL, code: string, permission = allowAll) =>
     createCodeMode(new Map(), permission).execute(
@@ -703,7 +893,8 @@ describe("streaming fetch", () => {
       const bytes = await (await fetch(res.url)).bytes()
       const buffer = await (await fetch(res.url)).arrayBuffer()
       const empty = await fetch(res.url, { method: "HEAD" })
-      return [res.headers.get("Content-Type"), before, number, res.bodyUsed, second, [...bytes], [...buffer], empty.body === null]
+      return [res.headers.get("Content-Type"), before, number, res.bodyUsed, second, bytes instanceof Uint8Array,
+        [...bytes], buffer instanceof ArrayBuffer, [...new Uint8Array(buffer)], empty.body === null]
     `,
       ),
     )
@@ -713,10 +904,27 @@ describe("streaming fetch", () => {
       42,
       true,
       "TypeError",
+      true,
       [52, 50],
+      true,
       [52, 50],
       true,
     ])
+  })
+
+  test("a response ArrayBuffer can be sent back as the request body", async () => {
+    await using server = Bun.serve({
+      port: 0,
+      fetch: async (req) => new Response(req.method === "POST" ? await req.arrayBuffer() : new Uint8Array([255, 0])),
+    })
+    const result = await Effect.runPromise(
+      run(
+        server.url,
+        `const echo = await fetch(res.url, { method: "POST", body: await res.arrayBuffer() })
+        return [...await echo.bytes()]`,
+      ),
+    )
+    expect(JSON.parse(result.output.output)).toEqual([255, 0])
   })
 
   test("discards a redirect body before reading the destination", async () => {
@@ -877,7 +1085,7 @@ describe("Code Mode opencode:// fetch", () => {
       Context.add(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make("/workspace/demo") }))),
     )
 
-  test("sends the request to CodeModeApi in the session's directory, with current naming the calling session", async () => {
+  test("uses sessionID on stable and experimental routes in the session's directory", async () => {
     const received: Array<{ method: string; url: string; directory: string | null; body: string }> = []
     const result = await Effect.runPromise(
       createCodeMode(
@@ -897,20 +1105,21 @@ describe("Code Mode opencode:// fetch", () => {
         ),
       ).execute(
         {
-          code: `const a = await (await fetch("opencode:///api/session/current/message?limit=1")).json()
+          code: `const a = await (await fetch(\`opencode:///api/session/\${sessionID}/message?limit=1\`)).json()
             const b = await (await fetch("opencode:///api/session", {
               method: "POST",
               headers: { "x-opencode-directory": encodeURIComponent("/custom/dir") },
               body: JSON.stringify({ title: "demo" }),
             })).json()
             const c = await (await fetch("opencode:///api/vcs/status?location[directory]=/query/dir")).json()
-            return [a.ok, b.ok, c.ok]`,
+            const d = await (await fetch(\`opencode:///api/experimental/session/\${sessionID}/context/usage?includeText=true\`)).json()
+            return [a.ok, b.ok, c.ok, d.ok]`,
         },
         context,
       ),
     )
 
-    expect(JSON.parse(result.output.output)).toEqual([true, true, true])
+    expect(JSON.parse(result.output.output)).toEqual([true, true, true, true])
     expect(received).toEqual([
       {
         method: "GET",
@@ -930,6 +1139,12 @@ describe("Code Mode opencode:// fetch", () => {
         directory: null,
         body: "",
       },
+      {
+        method: "GET",
+        url: `http://opencode.local/api/experimental/session/${context.sessionID}/context/usage?includeText=true`,
+        directory: encodeURIComponent("/workspace/demo"),
+        body: "",
+      },
     ])
   })
 
@@ -941,7 +1156,7 @@ describe("Code Mode opencode:// fetch", () => {
       Effect.runPromise(
         createCodeMode(new Map(), permission, undefined, handle).execute(
           {
-            code: `try { await fetch("opencode:///api/session/current/prompt", { method: "POST", body: "{}" }); return "sent" } catch (e) { return e.message }`,
+            code: 'try { await fetch(`opencode:///api/session/${sessionID}/prompt`, { method: "POST", body: "{}" }); return "sent" } catch (e) { return e.message }',
           },
           context,
         ),
@@ -1248,5 +1463,6 @@ it.effect("execute marks interrupted sibling calls as interrupted, not error", (
       { tool: "slow", status: "interrupted", input: { name: "b" } },
     ])
     expect(batch.output.output).toContain('Failed call: fail({"path":"missing.ts"})')
+    expect(batch.output.output).toContain('- slow({"name":"a"}) (interrupted; it may have partly run)')
   }),
 )

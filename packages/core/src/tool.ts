@@ -45,6 +45,7 @@ import { CodeModeSnapshots } from "./codemode/snapshots.js"
 import { Database } from "./database/database.js"
 import { CodeModeTool } from "./codemode/tool.js"
 import { Flag } from "./flag.js"
+import { waitOffered } from "./tool/wait-guidance.js"
 import { Image } from "./image.js"
 import { Mime } from "./mime.js"
 import { Permission } from "./permission.js"
@@ -54,6 +55,7 @@ import { SessionEvent } from "./session/event.js"
 import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
 import { State } from "./state.js"
+import { ToolOutput } from "./tool-output.js"
 import {
   decode,
   defaultCodeMode,
@@ -199,6 +201,7 @@ const layer = Layer.effect(
     const snapshots = yield* CodeModeSnapshots.Service
     const handoff = yield* ServerHandoff.Service
     const repl = yield* CodeModeRepl.Service
+    const toolOutput = yield* ToolOutput.Service
     const database = Option.getOrUndefined(yield* Effect.serviceOption(Database.Service))
 
     type NormalizedItem = Tool.Content | "decode" | "size"
@@ -645,7 +648,8 @@ const layer = Layer.effect(
           const codemode = !codeModeEnabled
             ? undefined
             : (() => {
-                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
+                const wait = waitOffered(flags)
+                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}${wait ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
                 // Discovery is immutable for a registry revision and visible tool set. Keep executors
                 // fresh, but share the inventory, whose prepared runtime and much larger rendered catalog
                 // are cached by identity, and the execute tool's definition across steps.
@@ -661,6 +665,7 @@ const layer = Layer.effect(
                   definitions: data.definitions,
                 }
                 const tool = CodeModeTool.create({
+                  wait,
                   inventory,
                   mode,
                   executeTool: (name, item, input, context) => run(reachable, item, name, input, context, reachable),
@@ -672,6 +677,7 @@ const layer = Layer.effect(
                   handoff,
                   db: database?.db,
                   repl,
+                  toolOutput,
                   offers: (id) => direct.has(id),
                 })
                 const entry = cached ?? {
@@ -1004,5 +1010,6 @@ export const node = makeLocationNode({
     CodeModeSnapshotFile.node,
     ServerHandoff.node,
     CodeModeRepl.node,
+    ToolOutput.node,
   ],
 })
